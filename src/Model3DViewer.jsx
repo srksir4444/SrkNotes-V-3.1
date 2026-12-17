@@ -87,7 +87,7 @@ function makeAxisLabelSprite(text, colorHex) {
   const tex = new THREE.CanvasTexture(c);
   const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
   const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(0.26, 0.26, 1);
+  sprite.scale.set(0.24, 0.24, 1);
   return sprite;
 }
 
@@ -98,7 +98,7 @@ function buildAxisArrow(dirVec, length, colorHex, labelText) {
   const quat = new THREE.Quaternion().setFromUnitVectors(up, dir);
 
   const shaftMat = new THREE.MeshBasicMaterial({ color: colorHex });
-  const shaftGeo = new THREE.CylinderGeometry(0.018, 0.018, length - 0.14, 12);
+  const shaftGeo = new THREE.CylinderGeometry(0.018, 0.018, Math.max(0.1, length - 0.14), 12);
   const shaft = new THREE.Mesh(shaftGeo, shaftMat);
   shaft.position.copy(dir.clone().multiplyScalar((length - 0.14) * 0.5));
   shaft.quaternion.copy(quat);
@@ -110,7 +110,6 @@ function buildAxisArrow(dirVec, length, colorHex, labelText) {
   cone.quaternion.copy(quat);
   grp.add(cone);
 
-  // 5 perpendicular division ticks along the axis
   const tickPoints = [];
   const perp = Math.abs(dir.y) < 0.9 ? new THREE.Vector3(0, 1, 0).cross(dir).normalize() : new THREE.Vector3(1, 0, 0);
   for (let i = 1; i <= 5; i++) {
@@ -158,7 +157,7 @@ function buildGridPlaneMesh(size, divisions, uVec, vVec, colorHex) {
   return grp;
 }
 
-function createSceneWithProcedural(kind, colorHex, wireframe = false) {
+function createSceneWithProcedural(kind, colorHex, wireframe = false, aspectRatio = 1) {
   const scene = new THREE.Scene();
   addStudioLights(scene);
 
@@ -170,18 +169,53 @@ function createSceneWithProcedural(kind, colorHex, wireframe = false) {
     metalness: 0.1,
     wireframe: Boolean(wireframe),
     transparent: true,
-    opacity: kind === 'cube-simple' ? 0.22 : 0.34,
+    opacity: kind === 'cube-simple' ? 0.20 : 0.34,
     side: THREE.DoubleSide,
     depthWrite: kind === 'cylinder' && !wireframe,
   });
 
-  if (kind === 'cube-xyz') {
+  if (kind === 'xy-plane') {
+    const ar = Math.max(0.35, Math.min(2.8, aspectRatio || 1));
+    const spanX = 0.85 * (ar >= 1 ? Math.min(1.5, Math.sqrt(ar)) : Math.max(0.65, Math.sqrt(ar)));
+    const spanZ = 0.85 * (ar <= 1 ? Math.min(1.5, 1 / Math.sqrt(ar)) : Math.max(0.65, 1 / Math.sqrt(ar)));
+    const div = 10;
+    const gridPts = [];
+    for (let i = 0; i <= div; i++) {
+      const tx = -spanX + (2 * spanX * i) / div;
+      const tz = -spanZ + (2 * spanZ * i) / div;
+      gridPts.push(new THREE.Vector3(tx, 0, -spanZ), new THREE.Vector3(tx, 0, spanZ));
+      gridPts.push(new THREE.Vector3(-spanX, 0, tz), new THREE.Vector3(spanX, 0, tz));
+    }
+    const gridMat = new THREE.LineBasicMaterial({ color: colorHex || '#94A3B8', transparent: true, opacity: 0.36 });
+    root.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(gridPts), gridMat));
+
+    const floorGeo = new THREE.PlaneGeometry(spanX * 2, spanZ * 2);
+    floorGeo.rotateX(-Math.PI / 2);
+    const floorMesh = new THREE.Mesh(
+      floorGeo,
+      new THREE.MeshBasicMaterial({
+        color: col,
+        transparent: true,
+        opacity: wireframe ? 0.16 : 0.06,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        wireframe: Boolean(wireframe),
+      })
+    );
+    floorMesh.userData.isPrimaryTint = true;
+    root.add(floorMesh);
+
+    const origin = new THREE.Group();
+    origin.position.set(-spanX, 0.004, spanZ);
+    origin.add(buildAxisArrow(new THREE.Vector3(1, 0, 0), spanX * 2.1, '#FF3B30', 'X'));
+    origin.add(buildAxisArrow(new THREE.Vector3(0, 0, -1), spanZ * 2.1, '#34C759', 'Y'));
+    root.add(origin);
+  } else if (kind === 'cube-xyz') {
     const S = 1.55;
     const o = new THREE.Vector3(-S * 0.5, -S * 0.5, -S * 0.5);
     const axisHolder = new THREE.Group();
     axisHolder.position.copy(o);
 
-    // Math X (Red) -> +Z (forward-left), Math Y (Green) -> +X (forward-right), Math Z (Blue) -> +Y (up)
     const dirX = new THREE.Vector3(0, 0, 1);
     const dirY = new THREE.Vector3(1, 0, 0);
     const dirZ = new THREE.Vector3(0, 1, 0);
@@ -190,36 +224,30 @@ function createSceneWithProcedural(kind, colorHex, wireframe = false) {
     axisHolder.add(buildAxisArrow(dirY, S * 1.12, '#34C759', 'Y'));
     axisHolder.add(buildAxisArrow(dirZ, S * 1.12, '#007AFF', 'Z'));
 
-    axisHolder.add(buildGridPlaneMesh(S, 8, dirX, dirY, '#94A3B8')); // XY floor
-    axisHolder.add(buildGridPlaneMesh(S, 8, dirZ, dirX, '#818CF8')); // ZX left wall
-    axisHolder.add(buildGridPlaneMesh(S, 8, dirY, dirZ, '#34D399')); // YZ right wall
+    axisHolder.add(buildGridPlaneMesh(S, 8, dirX, dirY, '#94A3B8'));
+    axisHolder.add(buildGridPlaneMesh(S, 8, dirZ, dirX, '#818CF8'));
+    axisHolder.add(buildGridPlaneMesh(S, 8, dirY, dirZ, '#34D399'));
 
-    // Bounding cube wireframe
     const boxEdges = new THREE.EdgesGeometry(new THREE.BoxGeometry(S, S, S));
-    const edgeMat = new THREE.LineBasicMaterial({ color: colorHex || '#94A3B8', transparent: true, opacity: 0.32 });
-    const boxWire = new THREE.LineSegments(boxEdges, edgeMat);
-    boxWire.position.set(0, 0, 0);
-    root.add(boxWire);
+    const edgeMat = new THREE.LineBasicMaterial({ color: colorHex || '#94A3B8', transparent: true, opacity: 0.34 });
+    root.add(new THREE.LineSegments(boxEdges, edgeMat));
     root.add(axisHolder);
 
-    // Reference cube shell only when wireframe toggled
     if (wireframe) {
-      const shell = new THREE.Mesh(new THREE.BoxGeometry(S, S, S), material);
-      root.add(shell);
+      root.add(new THREE.Mesh(new THREE.BoxGeometry(S, S, S), material));
     }
   } else if (kind === 'cube-simple') {
-    const geo = new THREE.BoxGeometry(1.6, 1.6, 1.6);
+    const geo = new THREE.BoxGeometry(1.55, 1.55, 1.55);
     const mesh = new THREE.Mesh(geo, material);
     mesh.userData.isPrimaryTint = true;
     root.add(mesh);
 
     const edges = new THREE.EdgesGeometry(geo);
-    const edgeMat = new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: 0.92 });
+    const edgeMat = new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: 0.94 });
     const line = new THREE.LineSegments(edges, edgeMat);
     line.userData.isPrimaryTint = true;
     root.add(line);
   } else {
-    // cylinder
     const geo = new THREE.CylinderGeometry(0.82, 0.82, 1.65, 36);
     const mesh = new THREE.Mesh(geo, material);
     mesh.userData.isPrimaryTint = true;
@@ -337,8 +365,8 @@ function disposeSceneResources(root, material, mixer = null) {
 
 function positionCamera(camera, orbit) {
   const theta = orbit?.theta ?? 0.65;
-  const phi = Math.max(0.08, Math.min(Math.PI - 0.08, orbit?.phi ?? 1.15));
-  const dist = Math.max(1.3, Math.min(9, orbit?.distance ?? 3.4));
+  const phi = Math.max(0.04, Math.min(Math.PI - 0.04, orbit?.phi ?? 1.15));
+  const dist = Math.max(1.6, Math.min(12, orbit?.distance ?? 4.2));
   const px = orbit?.panX ?? 0;
   const py = orbit?.panY ?? 0;
   camera.position.set(
@@ -363,14 +391,15 @@ function getSnapshotRenderer(width, height) {
 export function renderProceduralToSnapshot(
   kind,
   colorHex = '#38bdf8',
-  orbitState = { theta: 0.78, phi: 0.96, distance: 3.4, wireframe: false, panX: 0, panY: 0 },
+  orbitState = { theta: -0.56, phi: 1.08, distance: 4.3, wireframe: false, panX: 0, panY: 0 },
   width = 512,
   height = 512
 ) {
   const renderer = getSnapshotRenderer(width, height);
-  const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 100);
+  const aspect = Math.max(0.3, Math.min(3.5, width / Math.max(1, height)));
+  const camera = new THREE.PerspectiveCamera(30, aspect, 0.1, 100);
   positionCamera(camera, orbitState);
-  const { scene, root, material } = createSceneWithProcedural(kind, colorHex, orbitState?.wireframe);
+  const { scene, root, material } = createSceneWithProcedural(kind, colorHex, orbitState?.wireframe, aspect);
   renderer.clear();
   renderer.render(scene, camera);
   const dataUrl = renderer.domElement.toDataURL('image/png');
@@ -381,12 +410,12 @@ export function renderProceduralToSnapshot(
 export function renderObjToSnapshot(
   objText,
   colorHex = '#ffc034',
-  orbitState = { theta: 0.65, phi: 1.15, distance: 3.4, wireframe: false },
+  orbitState = { theta: 0.65, phi: 1.15, distance: 4.2, wireframe: false },
   width = 512,
   height = 512
 ) {
   const renderer = getSnapshotRenderer(width, height);
-  const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 100);
+  const camera = new THREE.PerspectiveCamera(30, width / height, 0.1, 100);
   positionCamera(camera, orbitState);
   const { scene, root, material } = createSceneWithObj(objText, colorHex, orbitState?.wireframe);
   renderer.clear();
@@ -399,7 +428,7 @@ export function renderObjToSnapshot(
 export async function renderModelToSnapshot(
   modelSource,
   colorHex = '#ffc034',
-  orbitState = { theta: 0.65, phi: 1.15, distance: 3.4, wireframe: false },
+  orbitState = { theta: 0.65, phi: 1.15, distance: 4.2, wireframe: false },
   animTime = 0,
   width = 512,
   height = 512
@@ -417,7 +446,7 @@ export async function renderModelToSnapshot(
     built = createSceneWithObj(modelSource?.objText || '', colorHex, orbitState?.wireframe);
   }
   const renderer = getSnapshotRenderer(width, height);
-  const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 100);
+  const camera = new THREE.PerspectiveCamera(30, width / height, 0.1, 100);
   positionCamera(camera, orbitState);
   renderer.clear();
   renderer.render(built.scene, camera);
@@ -429,7 +458,10 @@ export async function renderModelToSnapshot(
 const _bgPlayers = new Map();
 
 function getModelSourceKey(item) {
-  if (item.format === 'procedural') return `proc:${item.proceduralKind}`;
+  if (item.format === 'procedural') {
+    const ar = item.proceduralKind === 'xy-plane' ? `:${Math.round(((item.w || 1) / Math.max(1, item.h || 1)) * 20)}` : '';
+    return `proc:${item.proceduralKind}${ar}`;
+  }
   const raw = item.format === 'glb' ? item.glbBase64 || '' : item.objText || '';
   return `${item.format || 'obj'}:${raw.length}:${raw.slice(0, 24)}`;
 }
@@ -497,8 +529,11 @@ export function captureBackgroundModelState(item, colorHex) {
   if (entry.lastWireframe !== wf) { built.material.wireframe = wf; entry.lastWireframe = wf; }
   if (built.mixer && built.duration > 0) setMixerToTime(built.mixer, entry.animTime, built.duration);
 
-  const renderer = getSnapshotRenderer(512, 512);
-  entry.camera.aspect = 1;
+  const aspect = Math.max(0.3, Math.min(3.5, (item.w || 1) / Math.max(1, item.h || 1)));
+  const rw = aspect >= 1 ? 512 : Math.max(160, Math.round(512 * aspect));
+  const rh = aspect >= 1 ? Math.max(160, Math.round(512 / aspect)) : 512;
+  const renderer = getSnapshotRenderer(rw, rh);
+  entry.camera.aspect = rw / rh;
   entry.camera.updateProjectionMatrix();
   positionCamera(entry.camera, entry.orbit);
   renderer.clear();
@@ -528,11 +563,11 @@ export function renderBackgroundModelFrame(item, colorHex, now, pixelSize = 384,
       status: 'loading',
       disposed: false,
       built: null,
-      camera: new THREE.PerspectiveCamera(40, 1, 0.1, 100),
+      camera: new THREE.PerspectiveCamera(30, 1, 0.1, 100),
       orbit: {
         theta: item.orbitState?.theta ?? 0.65,
         phi: item.orbitState?.phi ?? 1.15,
-        distance: item.orbitState?.distance ?? 3.4,
+        distance: item.orbitState?.distance ?? 4.2,
         panX: item.orbitState?.panX ?? 0,
         panY: item.orbitState?.panY ?? 0,
         wireframe: Boolean(item.orbitState?.wireframe),
@@ -546,7 +581,8 @@ export function renderBackgroundModelFrame(item, colorHex, now, pixelSize = 384,
 
     if (item.format === 'procedural') {
       try {
-        entry.built = createSceneWithProcedural(item.proceduralKind, entry.lastColorHex, entry.lastWireframe);
+        const aspect = Math.max(0.35, Math.min(2.8, (item.w || 1) / Math.max(1, item.h || 1)));
+        entry.built = createSceneWithProcedural(item.proceduralKind, entry.lastColorHex, entry.lastWireframe, aspect);
         entry.status = 'ready';
       } catch {
         entry.status = 'error';
@@ -628,7 +664,7 @@ export default function Model3DViewer({
   const orbitRef = useRef({
     theta: item.orbitState?.theta ?? 0.65,
     phi: item.orbitState?.phi ?? 1.15,
-    distance: item.orbitState?.distance ?? 3.4,
+    distance: item.orbitState?.distance ?? 4.2,
     panX: item.orbitState?.panX ?? 0,
     panY: item.orbitState?.panY ?? 0,
     wireframe: Boolean(item.orbitState?.wireframe),
@@ -680,7 +716,7 @@ export default function Model3DViewer({
     host.innerHTML = '';
     host.appendChild(renderer.domElement);
 
-    const camera = new THREE.PerspectiveCamera(40, w / h, 0.1, 100);
+    const camera = new THREE.PerspectiveCamera(30, w / h, 0.1, 100);
     let cancelled = false, rafId = null, builtScene = null;
 
     const startEngine = (built) => {
@@ -739,7 +775,7 @@ export default function Model3DViewer({
     if (item.format === 'procedural') {
       setIsLoading(false);
       try {
-        startEngine(createSceneWithProcedural(item.proceduralKind, colorHexRef.current, orbitRef.current.wireframe));
+        startEngine(createSceneWithProcedural(item.proceduralKind, colorHexRef.current, orbitRef.current.wireframe, w / Math.max(1, h)));
       } catch {}
     } else if (item.format === 'glb' && item.glbBase64) {
       setIsLoading(true);
@@ -850,7 +886,7 @@ export default function Model3DViewer({
       const dist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
       if (pinchDistRef.current) {
         const ratio = pinchDistRef.current / dist;
-        orbitRef.current.distance = Math.max(1.3, Math.min(9, orbitRef.current.distance * ratio));
+        orbitRef.current.distance = Math.max(1.6, Math.min(12, orbitRef.current.distance * ratio));
         engineRef.current?.renderNow();
       }
       pinchDistRef.current = dist;
@@ -867,7 +903,7 @@ export default function Model3DViewer({
         orbitRef.current.panY = Math.max(-2.5, Math.min(2.5, (orbitRef.current.panY || 0) + dy * scale));
       } else {
         orbitRef.current.theta -= dx * 0.012;
-        orbitRef.current.phi = Math.max(0.08, Math.min(Math.PI - 0.08, orbitRef.current.phi - dy * 0.012));
+        orbitRef.current.phi = Math.max(0.04, Math.min(Math.PI - 0.04, orbitRef.current.phi - dy * 0.012));
       }
       engineRef.current?.renderNow();
     }
@@ -887,7 +923,7 @@ export default function Model3DViewer({
 
   const onWheel = (e) => {
     e.stopPropagation();
-    orbitRef.current.distance = Math.max(1.3, Math.min(9, orbitRef.current.distance * (e.deltaY > 0 ? 1.08 : 0.92)));
+    orbitRef.current.distance = Math.max(1.6, Math.min(12, orbitRef.current.distance * (e.deltaY > 0 ? 1.08 : 0.92)));
     engineRef.current?.renderNow();
   };
 
@@ -958,7 +994,15 @@ export default function Model3DViewer({
         <button
           type="button"
           onClick={() => {
-            orbitRef.current = { theta: 0.78, phi: 0.96, distance: 3.4, panX: 0, panY: 0, wireframe: orbitRef.current.wireframe };
+            const defOrbit =
+              item.proceduralKind === 'xy-plane'
+                ? { theta: 0, phi: 0.06, distance: 4.3 }
+                : item.proceduralKind === 'cube-simple'
+                ? { theta: -0.56, phi: 1.08, distance: 4.3 }
+                : item.proceduralKind === 'cube-xyz'
+                ? { theta: 0.68, phi: 1.02, distance: 4.5 }
+                : { theta: 0.65, phi: 1.15, distance: 4.2 };
+            orbitRef.current = { ...defOrbit, panX: 0, panY: 0, wireframe: orbitRef.current.wireframe };
             engineRef.current?.renderNow();
           }}
           className={btnCls}
