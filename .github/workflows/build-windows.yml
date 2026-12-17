@@ -1,4 +1,4 @@
-name: Build SrkNotes V3.2 Windows Installer
+name: Build SrkNotes V3.6 Windows Installer
 
 on:
   push:
@@ -14,12 +14,12 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -41,7 +41,7 @@ jobs:
         run: npm run tauri build
 
       - name: Upload Windows Installer Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: SrkNotes-V3-Windows-Setup
           path: src-tauri/target/release/bundle/nsis/*-setup.exe
