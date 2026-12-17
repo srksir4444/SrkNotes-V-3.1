@@ -2,14 +2,14 @@ import React, { useEffect, useRef, useState } from 'react';
 
 const WHEEL_SIZE = 148;
 const QUICK_PRESETS = [
-  '#e03131', // Classic Red
-  '#ff922b', // Orange
-  '#38bdf8', // Sky Blue
-  '#3b82f6', // Royal Blue
-  '#a855f7', // Purple
-  '#22d3ee', // Cyan
-  '#84cc16', // Lime
-  '#f472b6', // Magenta
+  '#e03131',
+  '#ff922b',
+  '#38bdf8',
+  '#3b82f6',
+  '#a855f7',
+  '#22d3ee',
+  '#84cc16',
+  '#f472b6',
 ];
 
 function clamp(n, min, max) {
@@ -20,18 +20,11 @@ function hexToRgb(hex) {
   const clean = String(hex || '#e03131').replace('#', '').trim();
   const full =
     clean.length === 3
-      ? clean
-          .split('')
-          .map((c) => c + c)
-          .join('')
+      ? clean.split('').map((c) => c + c).join('')
       : clean.padEnd(6, '0').slice(0, 6);
   const num = parseInt(full, 16);
   if (Number.isNaN(num)) return { r: 224, g: 49, b: 49 };
-  return {
-    r: (num >> 16) & 255,
-    g: (num >> 8) & 255,
-    b: num & 255,
-  };
+  return { r: (num >> 16) & 255, g: (num >> 8) & 255, b: num & 255 };
 }
 
 function rgbToHex(r, g, b) {
@@ -41,7 +34,7 @@ function rgbToHex(r, g, b) {
 
 function hsvToRgb(h, s, v) {
   const c = v * s;
-  const hh = ((h % 360) + 360) % 360 / 60;
+  const hh = (((h % 360) + 360) % 360) / 60;
   const x = c * (1 - Math.abs((hh % 2) - 1));
   const m = v - c;
   let r1 = 0, g1 = 0, b1 = 0;
@@ -51,20 +44,12 @@ function hsvToRgb(h, s, v) {
   else if (hh < 4) { g1 = x; b1 = c; }
   else if (hh < 5) { r1 = x; b1 = c; }
   else { r1 = c; b1 = x; }
-  return {
-    r: (r1 + m) * 255,
-    g: (g1 + m) * 255,
-    b: (b1 + m) * 255,
-  };
+  return { r: (r1 + m) * 255, g: (g1 + m) * 255, b: (b1 + m) * 255 };
 }
 
 function rgbToHsv(r, g, b) {
-  const rn = r / 255;
-  const gn = g / 255;
-  const bn = b / 255;
-  const max = Math.max(rn, gn, bn);
-  const min = Math.min(rn, gn, bn);
-  const d = max - min;
+  const rn = r / 255, gn = g / 255, bn = b / 255;
+  const max = Math.max(rn, gn, bn), min = Math.min(rn, gn, bn), d = max - min;
   let h = 0;
   if (d !== 0) {
     if (max === rn) h = 60 * (((gn - bn) / d) % 6);
@@ -72,8 +57,7 @@ function rgbToHsv(r, g, b) {
     else h = 60 * ((rn - gn) / d + 4);
   }
   if (h < 0) h += 360;
-  const s = max === 0 ? 0 : d / max;
-  return { h, s, v: max };
+  return { h, s: max === 0 ? 0 : d / max, v: max };
 }
 
 function hexToHsv(hex) {
@@ -91,20 +75,20 @@ export default function ColorWheelPopover({
   anchorRect,
   dockPosition = 'top',
   colorHex = '#e03131',
+  defaultHex = null,
   isDark = true,
   onChange,
+  onReset,
   onClose,
 }) {
   const wheelCanvasRef = useRef(null);
   const draggingRef = useRef(false);
   const [hsv, setHsv] = useState(() => hexToHsv(colorHex));
 
-  // Sync internal HSV if colorHex changed externally (e.g., preset or prefs load)
   useEffect(() => {
     if (draggingRef.current) return;
     const next = hexToHsv(colorHex);
     setHsv((prev) => {
-      // Preserve hue when saturation or value is 0 so the handle doesn't jump to 0°
       if (next.s < 0.001 || next.v < 0.001) {
         return { h: prev.h, s: next.s, v: next.v };
       }
@@ -112,7 +96,6 @@ export default function ColorWheelPopover({
     });
   }, [colorHex, open]);
 
-  // Close cleanly on Escape without dismissing underlying live 3D viewer
   useEffect(() => {
     if (!open) return;
     const onKey = (e) => {
@@ -126,7 +109,6 @@ export default function ColorWheelPopover({
     return () => window.removeEventListener('keydown', onKey, true);
   }, [open, onClose]);
 
-  // Render crisp Hue/Saturation wheel for current brightness V
   useEffect(() => {
     if (!open) return;
     const canvas = wheelCanvasRef.current;
@@ -152,7 +134,6 @@ export default function ColorWheelPopover({
           let hue = (Math.atan2(dy, dx) * 180) / Math.PI;
           if (hue < 0) hue += 360;
           const { r, g, b } = hsvToRgb(hue, sat, v);
-          // Soft 1px anti-aliased edge
           const edgeAlpha = dist > radius - 1.2 ? clamp((radius - dist) / 1.2, 0, 1) : 1;
           data[idx] = Math.round(r);
           data[idx + 1] = Math.round(g);
@@ -188,9 +169,7 @@ export default function ColorWheelPopover({
   const handleWheelPointerDown = (e) => {
     e.stopPropagation();
     draggingRef.current = true;
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {}
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
     pickFromClientPoint(e.clientX, e.clientY);
   };
 
@@ -218,15 +197,14 @@ export default function ColorWheelPopover({
     onChange?.(hex);
   };
 
-  // Compute handle position on the wheel
   const rad = (hsv.h * Math.PI) / 180;
   const handleR = hsv.s * (WHEEL_SIZE * 0.5 - 2);
   const handleX = WHEEL_SIZE * 0.5 + Math.cos(rad) * handleR;
   const handleY = WHEEL_SIZE * 0.5 + Math.sin(rad) * handleR;
   const fullBrightHex = hsvToHex(hsv.h, hsv.s, 1);
   const activeHex = hsvToHex(hsv.h, hsv.s, hsv.v);
+  const isAlreadyDefault = defaultHex && activeHex.toLowerCase() === defaultHex.toLowerCase();
 
-  // Position cleanly near the 5th dock swatch regardless of dock orientation
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
   const panelW = 196;
@@ -260,7 +238,6 @@ export default function ColorWheelPopover({
 
   return (
     <>
-      {/* Click-outside catcher sits above dock & live 3D viewer, below popover */}
       <div
         className="fixed inset-0 z-[35]"
         onPointerDown={(e) => {
@@ -284,9 +261,8 @@ export default function ColorWheelPopover({
             : 'bg-white/95 border-slate-900/14 text-slate-900'
         }`}
       >
-        {/* Header with live color preview & hex */}
-        <div className="w-full flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+        <div className="w-full flex items-center justify-between gap-1.5">
+          <div className="flex items-center gap-1.5 min-w-0">
             <span
               className="w-4 h-4 rounded-full border border-white/30 shrink-0"
               style={{ backgroundColor: activeHex }}
@@ -295,21 +271,42 @@ export default function ColorWheelPopover({
               {activeHex}
             </span>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className={`px-1.5 py-0.5 rounded text-[10px] cursor-pointer ${
-              isDark
-                ? 'hover:bg-white/12 text-white/70'
-                : 'hover:bg-slate-200 text-slate-600'
-            }`}
-            title="Close Color Wheel"
-          >
-            ✕
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            {onReset && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (defaultHex) setHsv(hexToHsv(defaultHex));
+                  onReset?.();
+                }}
+                disabled={Boolean(isAlreadyDefault)}
+                title={defaultHex ? `Reset to default (${defaultHex})` : 'Reset to default'}
+                className={`px-1.5 py-0.5 rounded text-[11px] font-semibold cursor-pointer transition-colors ${
+                  isAlreadyDefault
+                    ? 'opacity-30 cursor-default'
+                    : isDark
+                    ? 'hover:bg-white/14 text-sky-300'
+                    : 'hover:bg-slate-200 text-sky-700'
+                }`}
+              >
+                ↺
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className={`px-1.5 py-0.5 rounded text-[10px] cursor-pointer ${
+                isDark
+                  ? 'hover:bg-white/12 text-white/70'
+                  : 'hover:bg-slate-200 text-slate-600'
+              }`}
+              title="Close Color Wheel"
+            >
+              ✕
+            </button>
+          </div>
         </div>
 
-        {/* Circular Hue / Saturation Wheel */}
         <div
           className="relative touch-none cursor-crosshair"
           style={{ width: `${WHEEL_SIZE}px`, height: `${WHEEL_SIZE}px` }}
@@ -324,7 +321,6 @@ export default function ColorWheelPopover({
             height={WHEEL_SIZE}
             className="w-full h-full block rounded-full"
           />
-          {/* Draggable Color Reticle */}
           <span
             className="pointer-events-none absolute w-3.5 h-3.5 rounded-full border-2 border-white -translate-x-1/2 -translate-y-1/2"
             style={{
@@ -336,7 +332,6 @@ export default function ColorWheelPopover({
           />
         </div>
 
-        {/* Brightness (Value) Slider */}
         <div className="w-full flex items-center gap-2">
           <span className="text-[9px] font-semibold opacity-60">B</span>
           <div
@@ -366,7 +361,6 @@ export default function ColorWheelPopover({
           </div>
         </div>
 
-        {/* Quick Preset Dots */}
         <div className="w-full grid grid-cols-8 gap-1.5 pt-0.5">
           {QUICK_PRESETS.map((preset) => {
             const isSel = activeHex.toLowerCase() === preset.toLowerCase();
