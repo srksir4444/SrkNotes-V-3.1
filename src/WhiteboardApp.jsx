@@ -21,8 +21,8 @@ const HANDLE_STORE_NAME = 'file_handles';
 const DOCK_POSITIONS = ['top', 'bottom', 'right', 'left'];
 const THEME_ORDER = ['dark-1', 'dark-2', 'light-1', 'light-2'];
 const DEFAULT_ZOOM = 0.65;
-const SHAPE_TOOL_IDS = ['arrow', 'rect', 'circle', 'coord-grid', 'xy-plane', 'resistor', 'polygon', 'cube-xyz', 'cube-simple', 'cylinder'];
-const PROCEDURAL_3D_TOOLS = ['cube-xyz', 'cube-simple', 'cylinder'];
+const SHAPE_TOOL_IDS = ['arrow', 'rect', 'circle', 'xy-plane', 'resistor', 'polygon', 'cube-xyz', 'cube-simple', 'cylinder'];
+const PROCEDURAL_3D_TOOLS = ['cube-xyz', 'cube-simple', 'cylinder', 'xy-plane'];
 const DEFAULT_SWATCH_COLORS = {
   yellow: '#ffc034',
   green: '#40c057',
@@ -128,7 +128,6 @@ const RADIAL_PIE_ITEMS = [
   { id: 'cylinder', label: '3D Cylinder', iconKey: 'cylinder' },
   { id: 'cube-xyz', label: '3D XYZ Cube', iconKey: 'cubeXyz' },
   { id: 'xy-plane', label: 'XY Grid Plane', iconKey: 'xyPlane' },
-  { id: 'coord-grid', label: 'Coord Grid', iconKey: 'coordGrid' },
   { id: 'select', label: 'Lasso', iconKey: 'select' },
 ];
 
@@ -261,6 +260,12 @@ function isPointInPolygon(wx, wy, pts) {
   let inside = false;
   for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) { const xi = pts[i].x, yi = pts[i].y, xj = pts[j].x, yj = pts[j].y; if ((yi > wy) !== (yj > wy) && wx < ((xj - xi) * (wy - yi)) / (yj - yi + 1e-9) + xi) inside = !inside; }
   return inside;
+}
+function isPointInFullModelBox(wx, wy, item) {
+  if (!item || item.type !== 'model3d') return false;
+  const cx = item.x + item.w * 0.5, cy = item.y + item.h * 0.5, r = -(item.rotation || 0), cos = Math.cos(r), sin = Math.sin(r);
+  const dx = wx - cx, dy = wy - cy, lx = cx + dx * cos - dy * sin, ly = cy + dx * sin + dy * cos;
+  return Math.abs(lx - cx) <= item.w * 0.5 && Math.abs(ly - cy) <= item.h * 0.5;
 }
 function isPointNearStroke(wx, wy, item, th) {
   const b = item.bounds || computeBounds(item);
@@ -586,7 +591,7 @@ function drawStroke(ctx, it, tid, imgCache, liveCtx = null) {
     ctx.restore();
   }
   if (pts.length === 1) { ctx.beginPath(); ctx.arc(pts[0].x, pts[0].y, bs * 0.5, 0, Math.PI * 2); ctx.fill(); ctx.restore(); return; }
-  if (!isHL && dash === 'draw' && !closed && pts.length >= 3) {
+  if (!isHL && dash === 'draw' && !closed && !it.showVertices && pts.length >= 3) {
     const rib = buildNaturalRibbon(pts, bs);
     if (rib) {
       const { left, right } = rib; ctx.beginPath(); ctx.moveTo(left[0].x, left[0].y);
@@ -598,14 +603,24 @@ function drawStroke(ctx, it, tid, imgCache, liveCtx = null) {
   }
   ctx.lineWidth = bs; if (!isHL) ctx.setLineDash(dash === 'dashed' ? [bs * 2.6, bs * 2.1] : dash === 'dotted' ? [0.1, bs * 2.0] : []);
   ctx.beginPath();
-  if (closed && pts.length > 2) {
+  if (it.showVertices) {
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+    if (closed && pts.length > 2) ctx.closePath();
+  } else if (closed && pts.length > 2) {
     ctx.moveTo((pts[pts.length - 1].x + pts[0].x) * 0.5, (pts[pts.length - 1].y + pts[0].y) * 0.5);
     for (let i = 0; i < pts.length; i++) { const nx = pts[(i + 1) % pts.length]; ctx.quadraticCurveTo(pts[i].x, pts[i].y, (pts[i].x + nx.x) * 0.5, (pts[i].y + nx.y) * 0.5); }
     ctx.closePath();
   } else {
     ctx.moveTo(pts[0].x, pts[0].y); for (let i = 1; i < pts.length - 1; i++) ctx.quadraticCurveTo(pts[i].x, pts[i].y, (pts[i].x + pts[i + 1].x) * 0.5, (pts[i].y + pts[i + 1].y) * 0.5); ctx.lineTo(pts[pts.length - 1].x, pts[pts.length - 1].y);
   }
-  ctx.stroke(); ctx.restore();
+  ctx.stroke();
+  if (it.showVertices && pts.length >= 2) {
+    ctx.setLineDash([]); ctx.fillStyle = hex; ctx.globalAlpha = 1;
+    const vr = Math.max(3, bs * 0.72);
+    for (let i = 0; i < pts.length; i++) { ctx.beginPath(); ctx.arc(pts[i].x, pts[i].y, vr, 0, Math.PI * 2); ctx.fill(); }
+  }
+  ctx.restore();
 }
 function drawGrid(ctx, cam, w, h, gm, tObj) {
   if (gm === 'none') return;
@@ -668,7 +683,7 @@ function MacDock({ children, uiDropShadow, position = 'top' }) {
   const [isTouchDevice, setIsTouchDevice] = useState(false), [fitScale, setFitScale] = useState(1);
   const isVertical = position === 'left' || position === 'right';
   useEffect(() => {
-    const check = () => { setIsTouchDevice(typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches); const vh = typeof window !== 'undefined' ? window.innerHeight : 900, vw = typeof window !== 'undefined' ? window.innerWidth : 1280; setFitScale(isVertical ? Math.max(0.45, Math.min(1, (vh - 36) / 530)) : Math.max(0.42, Math.min(1, (vw - 36) / 980))); };
+    const check = () => { setIsTouchDevice(typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches); const vh = typeof window !== 'undefined' ? window.innerHeight : 900, vw = typeof window !== 'undefined' ? window.innerWidth : 1280; setFitScale(isVertical ? Math.max(0.45, Math.min(1, (vh - 36) / 550)) : Math.max(0.42, Math.min(1, (vw - 36) / 1010))); };
     check(); window.addEventListener('resize', check); return () => window.removeEventListener('resize', check);
   }, [isVertical]);
   const registerItem = useCallback((id, el, baseWidth, baseHeight) => { if (!el) { itemsMapRef.current.delete(id); return; } const ex = itemsMapRef.current.get(id); itemsMapRef.current.set(id, { el, baseW: baseWidth, baseH: baseHeight, scale: ex ? ex.scale : 1, vel: ex ? ex.vel : 0 }); }, []);
@@ -734,7 +749,6 @@ const Icons = {
   arrow: <SvgIcon sw={1.8}><path d="M5 19L19 5M11 5h8v8" /></SvgIcon>,
   rect: <SvgIcon sw={1.8}><rect x="4" y="5" width="16" height="14" rx="2" /></SvgIcon>,
   circle: <SvgIcon sw={1.8}><ellipse cx="12" cy="12" rx="8.5" ry="7" /></SvgIcon>,
-  coordGrid: <SvgIcon sw={2.1}><path d="M10 19V7M14 19V7M18 19V7M6 15h12M6 11h12M6 7h12" strokeWidth="0.9" opacity="0.55" /><path d="M6 21V3.5M3.5 6L6 3.5 8.5 6M3 19h17.5M18 16.5l2.5 2.5-2.5 2.5" /></SvgIcon>,
   insertSpace: <SvgIcon><path d="M4 12h16" strokeDasharray="2.5 2.5" /><path d="M12 3v5M9.5 5.5L12 3l2.5 2.5M12 21v-5M9.5 18.5L12 21l2.5-2.5" /></SvgIcon>,
   pagePrev: <SvgIcon sw={2}><path d="M15 18l-6-6 6-6" /></SvgIcon>,
   pageNext: <SvgIcon sw={2}><path d="M9 18l6-6-6-6" /></SvgIcon>,
@@ -843,6 +857,8 @@ function WhiteboardCanvas() {
   const [pendingImport, setPendingImport] = useState(null);
   const [assetBrowserOpen, setAssetBrowserOpen] = useState(false);
   const [showDirtyDot, setShowDirtyDot] = useState(true);
+  const [showClock, setShowClock] = useState(true);
+  const [clockText, setClockText] = useState('');
   const [isDirtyUI, setIsDirtyUI] = useState(false);
   const [recentFiles, setRecentFiles] = useState([]);
   const [editingText, setEditingText] = useState(null);
@@ -954,7 +970,7 @@ function WhiteboardCanvas() {
   const syncFlags = useCallback(() => { setCanUndo(docHistoryRef.current.past.length > 0); setCanRedo(docHistoryRef.current.future.length > 0); setZoomPercent(Math.round(cameraRef.current.zoom * 100)); syncSelectedModelUI(); }, [syncSelectedModelUI]);
 
   const ensureImageLoaded = useCallback((it) => { if ((it.type !== 'image' && it.type !== 'model3d') || !it.src) return; const cached = imageCacheRef.current.get(it.id); if (cached && cached.src === it.src) return; const img = new Image(); img.onload = () => { needsRenderRef.current = true; }; img.src = it.src; imageCacheRef.current.set(it.id, img); }, []);
-  const saveToStorage = useCallback(() => { try { localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify({ theme: stateRef.current.theme, gridMode: stateRef.current.gridMode, dockPosition: stateRef.current.dockPosition, swatchColors: stateRef.current.swatchColors, showDirtyDot })); } catch {} }, [showDirtyDot]);
+  const saveToStorage = useCallback(() => { try { localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify({ theme: stateRef.current.theme, gridMode: stateRef.current.gridMode, dockPosition: stateRef.current.dockPosition, swatchColors: stateRef.current.swatchColors, showDirtyDot, showClock })); } catch {} }, [showDirtyDot, showClock]);
 
   const captureLiveModelsOnCurrentPage = useCallback(() => {
     let changed = false;
@@ -1007,7 +1023,9 @@ function WhiteboardCanvas() {
       if (s.type !== 'model3d' || s.colorId !== 'ink' || s.format === 'glb') return s;
       try {
         changedSync = true;
-        const nextSrc = s.format === 'procedural' ? renderProceduralToSnapshot(s.proceduralKind, hex, s.orbitState, 512, 512) : renderObjToSnapshot(s.objText, hex, s.orbitState, 512, 512);
+        const rw = s.proceduralKind === 'xy-plane' ? Math.max(256, Math.min(768, Math.round(512 * ((s.w || 1) / Math.max(1, s.h || 1))))) : 512;
+        const rh = 512;
+        const nextSrc = s.format === 'procedural' ? renderProceduralToSnapshot(s.proceduralKind, hex, s.orbitState, rw, rh) : renderObjToSnapshot(s.objText, hex, s.orbitState, 512, 512);
         const next = { ...s, src: nextSrc };
         ensureImageLoaded(next);
         return next;
@@ -1295,6 +1313,7 @@ function WhiteboardCanvas() {
       if (['none', 'dots', 'lines'].includes(p.gridMode)) setGridMode(p.gridMode);
       if (DOCK_POSITIONS.includes(p.dockPosition)) setDockPosition(p.dockPosition);
       if (typeof p.showDirtyDot === 'boolean') setShowDirtyDot(p.showDirtyDot);
+      if (typeof p.showClock === 'boolean') setShowClock(p.showClock);
       if (p.swatchColors && typeof p.swatchColors === 'object') {
         setSwatchColors((prev) => ({
           yellow: isHexColor(p.swatchColors.yellow) ? p.swatchColors.yellow : prev.yellow,
@@ -1372,6 +1391,19 @@ function WhiteboardCanvas() {
     };
   }, [loadParsedBoard, refreshRecentFiles, registerRecentFile, showToast, syncFlags]);
 
+  useEffect(() => {
+    const updateClock = () => {
+      try {
+        setClockText(new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit', hour12: true }).toUpperCase());
+      } catch {
+        setClockText(new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true }).toUpperCase());
+      }
+    };
+    updateClock();
+    const id = setInterval(updateClock, 5000);
+    return () => clearInterval(id);
+  }, []);
+
   const performTauriWindowClose = useCallback(async () => {
     bypassCloseConfirmRef.current = true; setShowClosePrompt(false);
     const tauri = getTauriApi(), win = tauri?.window?.getCurrentWindow?.() || tauri?.webviewWindow?.getCurrentWebviewWindow?.() || tauri?.window?.appWindow;
@@ -1416,13 +1448,19 @@ function WhiteboardCanvas() {
     await removeRecentFile(entry.id); showToast('File not found');
   }, [loadParsedBoard, registerRecentFile, removeRecentFile, showToast]);
 
-  useEffect(() => { saveToStorage(); }, [theme, gridMode, dockPosition, swatchColors, showDirtyDot, saveToStorage]);
+  useEffect(() => { saveToStorage(); }, [theme, gridMode, dockPosition, swatchColors, showDirtyDot, showClock, saveToStorage]);
   const screenToWorld = useCallback((sx, sy) => ({ x: (sx - cameraRef.current.x) / cameraRef.current.zoom, y: (sy - cameraRef.current.y) / cameraRef.current.zoom }), []);
+
+  const consumeNextShapeColor = useCallback(() => {
+    const col = getNextSnapContrastColor(stateRef.current.toolColors.draw, stateRef.current.theme, snapCycleIdxRef.current);
+    snapCycleIdxRef.current = (snapCycleIdxRef.current + 1) % 3;
+    return col;
+  }, []);
 
   const activateShapeTool = useCallback((shapeTool, { oneShot = false, toastLabel = null } = {}) => {
     if (editingModelRef.current) { modelViewerCommitRef.current?.(); selectedIdsRef.current.clear(); setSelectedModelId(null); pivotRef.current = null; }
     polygonDraftRef.current = null;
-    if (oneShot && !['rect', 'circle', 'coord-grid', 'xy-plane', ...PROCEDURAL_3D_TOOLS].includes(stateRef.current.tool)) prevToolBeforeOneShotRef.current = stateRef.current.tool;
+    if (oneShot && !['rect', 'circle', ...PROCEDURAL_3D_TOOLS].includes(stateRef.current.tool)) prevToolBeforeOneShotRef.current = stateRef.current.tool;
     const c = getContrastingShapeColor(stateRef.current.toolColors.draw, stateRef.current.toolColors.shape);
     setToolColors((prev) => (prev.shape === c ? prev : { ...prev, shape: c })); setTool(shapeTool); if (toastLabel) showToast(toastLabel);
   }, [showToast]);
@@ -1446,8 +1484,7 @@ function WhiteboardCanvas() {
     else if (id === 'polygon') activateShapeTool('polygon', { oneShot: false, toastLabel: 'Polygon Tool (Click vertices)' });
     else if (id === 'rect') activateShapeTool('rect', { oneShot: true, toastLabel: 'Rectangle (1x)' });
     else if (id === 'circle') activateShapeTool('circle', { oneShot: true, toastLabel: 'Ellipse (1x)' });
-    else if (id === 'coord-grid') activateShapeTool('coord-grid', { oneShot: true, toastLabel: 'Coordinate Grid' });
-    else if (id === 'xy-plane') activateShapeTool('xy-plane', { oneShot: true, toastLabel: 'XY Grid Plane' });
+    else if (id === 'xy-plane') activateShapeTool('xy-plane', { oneShot: true, toastLabel: 'XY Grid Plane (3D)' });
     else if (id === 'cube-xyz') activateShapeTool('cube-xyz', { oneShot: true, toastLabel: '3D XYZ Cube' });
     else if (id === 'cube-simple') activateShapeTool('cube-simple', { oneShot: true, toastLabel: '3D Cube' });
     else if (id === 'cylinder') activateShapeTool('cylinder', { oneShot: true, toastLabel: '3D Cylinder' });
@@ -1520,7 +1557,8 @@ function WhiteboardCanvas() {
         if (s.format === 'glb') { if (!isModelLivePlaying(s)) glbIdsToRefresh.push(s.id); return { ...s, colorId: patch.colorId }; }
         if (isModelLivePlaying(s)) return { ...s, colorId: patch.colorId };
         const hex = getAdaptiveColor(patch.colorId, stateRef.current.theme);
-        const newSrc = s.format === 'procedural' ? renderProceduralToSnapshot(s.proceduralKind, hex, s.orbitState, 512, 512) : renderObjToSnapshot(s.objText, hex, s.orbitState, 512, 512);
+        const rw = s.proceduralKind === 'xy-plane' ? Math.max(256, Math.min(768, Math.round(512 * ((s.w || 1) / Math.max(1, s.h || 1))))) : 512;
+        const newSrc = s.format === 'procedural' ? renderProceduralToSnapshot(s.proceduralKind, hex, s.orbitState, rw, 512) : renderObjToSnapshot(s.objText, hex, s.orbitState, 512, 512);
         const n = { ...s, colorId: patch.colorId, src: newSrc }; ensureImageLoaded(n); return n;
       }
       if (s.type === 'text') {
@@ -1616,7 +1654,8 @@ function WhiteboardCanvas() {
             if (!staticModelIdsToRefresh.includes(s.id) || s.type !== 'model3d') return s;
             if (s.format === 'glb') { glbIds.push(s.id); return s; }
             try {
-              const newSrc = s.format === 'procedural' ? renderProceduralToSnapshot(s.proceduralKind, hex, s.orbitState, 512, 512) : renderObjToSnapshot(s.objText, hex, s.orbitState, 512, 512);
+              const rw = s.proceduralKind === 'xy-plane' ? Math.max(256, Math.min(768, Math.round(512 * ((s.w || 1) / Math.max(1, s.h || 1))))) : 512;
+              const newSrc = s.format === 'procedural' ? renderProceduralToSnapshot(s.proceduralKind, hex, s.orbitState, rw, 512) : renderObjToSnapshot(s.objText, hex, s.orbitState, 512, 512);
               const next = { ...s, src: newSrc }; ensureImageLoaded(next); return next;
             } catch { return s; }
           });
@@ -1679,14 +1718,11 @@ function WhiteboardCanvas() {
 
   const handleDeleteSelected = useCallback(() => {
     if (!selectedIdsRef.current.size) return;
-    const deletableIds = new Set();
-    for (const s of strokesRef.current) if (selectedIdsRef.current.has(s.id) && !s.locked) deletableIds.add(s.id);
-    if (!deletableIds.size) { showToast('Locked items cannot be deleted — unlock first'); return; }
-    for (const id of deletableIds) disposeBackgroundModel(id);
-    const next = strokesRef.current.filter((s) => !deletableIds.has(s.id));
-    deletableIds.forEach((id) => selectedIdsRef.current.delete(id));
+    for (const id of selectedIdsRef.current) disposeBackgroundModel(id);
+    const next = strokesRef.current.filter((s) => !selectedIdsRef.current.has(s.id));
+    selectedIdsRef.current.clear();
     pivotRef.current = null; commitStrokes(next);
-  }, [commitStrokes, showToast]);
+  }, [commitStrokes]);
 
   const handleToggleLockSelected = useCallback((forceLock = null) => {
     const sel = selectedIdsRef.current; if (!sel.size) return;
@@ -1711,14 +1747,25 @@ function WhiteboardCanvas() {
     syncSelectedModelUI();
   }, [commitStrokes, syncSelectedModelUI]);
 
-  const commitPolygonDraft = useCallback(() => {
+  const commitPolygonDraft = useCallback((closeLoop = false) => {
     const d = polygonDraftRef.current; polygonDraftRef.current = null;
     if (!d || d.points.length < 2) { needsRenderRef.current = true; return; }
-    const isClosed = d.points.length >= 3, pts = isClosed ? [...d.points, d.points[0]] : [...d.points];
-    const poly = { id: makeId(), type: 'draw', colorId: d.colorId, size: d.size, dash: d.dash, fill: isClosed ? d.fill : 'none', closed: isClosed, snapped: true, points: samplePolyline(pts, 16) };
+    const isClosed = Boolean(closeLoop) && d.points.length >= 3;
+    const poly = {
+      id: makeId(),
+      type: 'draw',
+      colorId: d.colorId,
+      size: d.size,
+      dash: d.dash,
+      fill: isClosed ? d.fill : 'none',
+      closed: isClosed,
+      showVertices: true,
+      snapped: true,
+      points: d.points.map((p) => ({ x: p.x, y: p.y, p: 0.56 })),
+    };
     poly.bounds = computeBounds(poly); commitStrokes([...strokesRef.current, poly]);
   }, [commitStrokes]);
-const readImageFileMeta = useCallback((file) => new Promise((resolve) => {
+  const readImageFileMeta = useCallback((file) => new Promise((resolve) => {
     const r = new FileReader();
     r.onload = (ev) => {
       if (typeof ev.target?.result !== 'string') return resolve(null);
@@ -1764,7 +1811,7 @@ const readImageFileMeta = useCallback((file) => new Promise((resolve) => {
       const rawColId = stateRef.current.toolColors.draw || 'ink';
       const colId = rawColId === 'ink' ? 'yellow' : rawColId;
       const colorHex = getAdaptiveColor(colId, stateRef.current.theme);
-      const orbitState = { theta: 0.65, phi: 1.15, distance: 3.4, panX: 0, panY: 0, wireframe: false, spinning: false };
+      const orbitState = { theta: 0.65, phi: 1.15, distance: 4.2, panX: 0, panY: 0, wireframe: false, spinning: false };
       const snapshotUrl = renderObjToSnapshot(objText, colorHex, orbitState, 512, 512);
       const cam = cameraRef.current;
       const size = (Math.min(window.innerWidth, window.innerHeight) * 0.45) / cam.zoom;
@@ -1790,7 +1837,7 @@ const readImageFileMeta = useCallback((file) => new Promise((resolve) => {
       const rawColId = stateRef.current.toolColors.draw || 'ink';
       const colId = rawColId === 'ink' ? 'yellow' : rawColId;
       const colorHex = getAdaptiveColor(colId, stateRef.current.theme);
-      const orbitState = { theta: 0.65, phi: 1.15, distance: 3.4, panX: 0, panY: 0, wireframe: false, spinning: false };
+      const orbitState = { theta: 0.65, phi: 1.15, distance: 4.2, panX: 0, panY: 0, wireframe: false, spinning: false };
       const { dataUrl, hasAnimations, duration } = await renderModelToSnapshot({ format: 'glb', glbBuffer: buffer }, colorHex, orbitState, 0, 512, 512);
       const cam = cameraRef.current;
       const size = (Math.min(window.innerWidth, window.innerHeight) * 0.45) / cam.zoom;
@@ -2171,7 +2218,8 @@ const readImageFileMeta = useCallback((file) => new Promise((resolve) => {
           ctx.beginPath(); ctx.moveTo(pd.points[pd.points.length - 1].x, pd.points[pd.points.length - 1].y); ctx.lineTo(pd.hoverPt.x, pd.hoverPt.y); ctx.stroke();
           ctx.setLineDash([]); ctx.globalAlpha = 1;
         }
-        for (let i = 0; i < pd.points.length; i++) { ctx.beginPath(); ctx.arc(pd.points[i].x, pd.points[i].y, (i === 0 ? 5.5 : 3.5) / cam.zoom, 0, Math.PI * 2); ctx.fill(); }
+        const vr = Math.max(3, (pd.size || 4) * 0.72);
+        for (let i = 0; i < pd.points.length; i++) { ctx.beginPath(); ctx.arc(pd.points[i].x, pd.points[i].y, i === 0 ? Math.max(vr, 5 / cam.zoom) : vr, 0, Math.PI * 2); ctx.fill(); }
         if (pd.points.length >= 3 && pd.hoverPt && Math.hypot(pd.hoverPt.x - pd.points[0].x, pd.hoverPt.y - pd.points[0].y) <= 14 / cam.zoom) {
           ctx.strokeStyle = '#38BDF8'; ctx.lineWidth = 2 / cam.zoom; ctx.beginPath(); ctx.arc(pd.points[0].x, pd.points[0].y, 11 / cam.zoom, 0, Math.PI * 2); ctx.stroke();
         }
@@ -2285,15 +2333,13 @@ const readImageFileMeta = useCallback((file) => new Promise((resolve) => {
       if (res) {
         cur.points = res.points; cur.closed = Boolean(res.closed); cur.snapped = true;
         if (['Arrow', 'Rectangle', 'Square', 'Circle', 'Ellipse', 'Triangle', 'Polygon', 'Line', 'Container'].includes(res.label)) {
-          const penCol = stateRef.current.toolColors[cur.type] || stateRef.current.toolColors.draw;
-          cur.colorId = getNextSnapContrastColor(penCol, stateRef.current.theme, snapCycleIdxRef.current);
-          snapCycleIdxRef.current = (snapCycleIdxRef.current + 1) % 3;
+          cur.colorId = consumeNextShapeColor();
         }
         if ((res.label === 'Rectangle' || res.label === 'Square') && (!cur.fill || cur.fill === 'none')) cur.fill = 'semi';
         cur.bounds = computeBounds(cur); needsRenderRef.current = true; showToast(`Snapped: ${res.label}`);
       }
     }, 875);
-  }, [clearHoldTimer, showToast]);
+  }, [clearHoldTimer, consumeNextShapeColor, showToast]);
 
   const handlePointerDown = useCallback((e) => {
     ctrlTapCandidateRef.current = false; clearHamburgerTimers(); clearWheelHoverTimer(); setHamburgerOpen(false); setPageOverviewOpen(false); setColorWheelOpen(false);
@@ -2420,11 +2466,15 @@ const readImageFileMeta = useCallback((file) => new Promise((resolve) => {
       selectedIdsRef.current.clear(); setSelectedModelId(null); pivotRef.current = null;
       const d = polygonDraftRef.current;
       if (!d) {
-        polygonDraftRef.current = { points: [{ x: wp.x, y: wp.y }], hoverPt: { x: wp.x, y: wp.y }, colorId: stateRef.current.toolColors.shape || 'yellow', size: stateRef.current.strokeSize, dash: stateRef.current.dashStyle, fill: stateRef.current.fillMode };
+        polygonDraftRef.current = { points: [{ x: wp.x, y: wp.y }], hoverPt: { x: wp.x, y: wp.y }, colorId: consumeNextShapeColor(), size: stateRef.current.strokeSize, dash: stateRef.current.dashStyle, fill: stateRef.current.fillMode };
       } else {
-        if (e.detail >= 2) { commitPolygonDraft(); return; }
+        if (e.detail >= 2) {
+          const last = d.points[d.points.length - 1];
+          if (last && Math.hypot(wp.x - last.x, wp.y - last.y) > 4 / cam.zoom) d.points.push({ x: wp.x, y: wp.y });
+          commitPolygonDraft(false); return;
+        }
         const first = d.points[0];
-        if (d.points.length >= 3 && Math.hypot(wp.x - first.x, wp.y - first.y) <= 14 / cam.zoom) { commitPolygonDraft(); return; }
+        if (d.points.length >= 3 && Math.hypot(wp.x - first.x, wp.y - first.y) <= 14 / cam.zoom) { commitPolygonDraft(true); return; }
         let nextPt = { x: wp.x, y: wp.y };
         if (e.shiftKey && d.points.length > 0) {
           const prev = d.points[d.points.length - 1], rawL = Math.hypot(nextPt.x - prev.x, nextPt.y - prev.y), sn = Math.PI / 12, a = Math.round(Math.atan2(nextPt.y - prev.y, nextPt.x - prev.x) / sn) * sn;
@@ -2436,18 +2486,17 @@ const readImageFileMeta = useCallback((file) => new Promise((resolve) => {
     }
     if (curTool === 'resistor') {
       selectedIdsRef.current.clear(); setSelectedModelId(null); pivotRef.current = null; shapeOriginRef.current = { x: wp.x, y: wp.y };
-      const r = { id: makeId(), type: 'resistor', shapeMode: 'resistor', p1: { x: wp.x, y: wp.y }, p2: { x: wp.x, y: wp.y }, coilCount: 5, colorId: stateRef.current.toolColors.shape || 'yellow', size: stateRef.current.strokeSize };
+      const r = { id: makeId(), type: 'resistor', shapeMode: 'resistor', p1: { x: wp.x, y: wp.y }, p2: { x: wp.x, y: wp.y }, coilCount: 5, colorId: consumeNextShapeColor(), size: stateRef.current.strokeSize };
       r.bounds = computeBounds(r); activeStrokeRef.current = r; needsRenderRef.current = true; return;
     }
-    if (curTool === 'coord-grid' || curTool === 'xy-plane' || PROCEDURAL_3D_TOOLS.includes(curTool)) {
+    if (PROCEDURAL_3D_TOOLS.includes(curTool)) {
       selectedIdsRef.current.clear(); setSelectedModelId(null); pivotRef.current = null; shapeOriginRef.current = { x: wp.x, y: wp.y };
-      const boxType = curTool === 'xy-plane' ? 'xy-plane' : 'coord-grid';
-      const g = { id: makeId(), type: boxType, shapeMode: curTool, x: wp.x, y: wp.y, w: 24, h: 24, colorId: stateRef.current.toolColors.shape || 'yellow', size: stateRef.current.strokeSize, rotation: 0 };
+      const g = { id: makeId(), type: curTool === 'xy-plane' ? 'xy-plane' : 'coord-grid', shapeMode: curTool, x: wp.x, y: wp.y, w: 24, h: 24, colorId: consumeNextShapeColor(), size: stateRef.current.strokeSize, rotation: 0 };
       g.bounds = computeBounds(g); activeStrokeRef.current = g; needsRenderRef.current = true; return;
     }
     if (curTool === 'rect' || curTool === 'circle' || curTool === 'arrow') {
       selectedIdsRef.current.clear(); setSelectedModelId(null); pivotRef.current = null; shapeOriginRef.current = { x: wp.x, y: wp.y }; const closed = curTool === 'rect' || curTool === 'circle';
-      const ns = { id: makeId(), type: 'draw', shapeMode: curTool, colorId: stateRef.current.toolColors.shape || 'yellow', size: stateRef.current.strokeSize, dash: stateRef.current.dashStyle, fill: closed ? stateRef.current.fillMode : 'none', closed, snapped: true, points: buildShapePoints(curTool, wp, wp, e.shiftKey) };
+      const ns = { id: makeId(), type: 'draw', shapeMode: curTool, colorId: consumeNextShapeColor(), size: stateRef.current.strokeSize, dash: stateRef.current.dashStyle, fill: closed ? stateRef.current.fillMode : 'none', closed, snapped: true, points: buildShapePoints(curTool, wp, wp, e.shiftKey) };
       ns.bounds = computeBounds(ns); activeStrokeRef.current = ns; needsRenderRef.current = true; return;
     }
     if (curTool === 'draw' || curTool === 'pencil' || curTool === 'highlighter') {
@@ -2455,7 +2504,7 @@ const readImageFileMeta = useCallback((file) => new Promise((resolve) => {
       activeStrokeRef.current = { id: makeId(), type: curTool, colorId: curTool === 'highlighter' ? stateRef.current.toolColors.highlighter : curTool === 'pencil' ? stateRef.current.toolColors.pencil : stateRef.current.toolColors.draw, size: stateRef.current.strokeSize, dash: curTool === 'draw' ? stateRef.current.dashStyle : 'solid', fill: curTool === 'draw' ? stateRef.current.fillMode : 'none', closed: false, snapped: false, points: [{ x: wp.x, y: wp.y, p: e.pointerType === 'pen' && e.pressure > 0 ? e.pressure : 0.56 }] };
       if (curTool === 'draw' || curTool === 'pencil') scheduleHoldRecognition(wp); needsRenderRef.current = true;
     }
-  }, [clearHamburgerTimers, clearHoldTimer, clearWheelHoverTimer, closePieMenuClockwise, commitEditingText, commitPolygonDraft, openModelEditor, openPieMenuAt, scheduleHoldRecognition, screenToWorld, syncSelectedModelUI]);
+  }, [clearHamburgerTimers, clearHoldTimer, clearWheelHoverTimer, closePieMenuClockwise, commitEditingText, commitPolygonDraft, consumeNextShapeColor, openModelEditor, openPieMenuAt, scheduleHoldRecognition, screenToWorld, syncSelectedModelUI]);
   const handlePointerMove = useCallback((e) => {
     if (e.pointerType === 'pen') {
       const bp = (e.buttons & 2) !== 0 || (e.buttons & 32) !== 0;
@@ -2607,7 +2656,7 @@ const readImageFileMeta = useCallback((file) => new Promise((resolve) => {
         }
         cur.p2 = { x: tx, y: ty }; cur.bounds = computeBounds(cur); needsRenderRef.current = true; return;
       }
-      if ((cur.shapeMode === 'coord-grid' || cur.shapeMode === 'xy-plane' || PROCEDURAL_3D_TOOLS.includes(cur.shapeMode)) && shapeOriginRef.current) {
+      if (PROCEDURAL_3D_TOOLS.includes(cur.shapeMode) && shapeOriginRef.current) {
         let dx = wp.x - shapeOriginRef.current.x, dy = wp.y - shapeOriginRef.current.y;
         if (e.shiftKey) { const side = Math.max(Math.abs(dx), Math.abs(dy)); dx = (dx < 0 ? -1 : 1) * side; dy = (dy < 0 ? -1 : 1) * side; }
         cur.x = Math.min(shapeOriginRef.current.x, shapeOriginRef.current.x + dx); cur.y = Math.min(shapeOriginRef.current.y, shapeOriginRef.current.y + dy);
@@ -2616,7 +2665,7 @@ const readImageFileMeta = useCallback((file) => new Promise((resolve) => {
       if (cur.shapeMode && shapeOriginRef.current) { cur.points = buildShapePoints(cur.shapeMode, shapeOriginRef.current, wp, e.shiftKey); cur.bounds = computeBounds(cur); needsRenderRef.current = true; return; }
       if (cur.snapped) return;
       const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e], pts = cur.points;
-      for (const ev of evs) { const p = screenToWorld(ev.clientX, ev.clientY), last = pts[pts.length - 1]; if (!last || Math.hypot(p.x - last.x, p.y - last.y) > 1.1 / cameraRef.current.zoom) pts.push({ x: p.x, y: p.y, p: ev.pointerType === 'pen' && ev.pressure > 0 ? e.pressure : 0.56 }); }
+      for (const ev of evs) { const p = screenToWorld(ev.clientX, ev.clientY), last = pts[pts.length - 1]; if (!last || Math.hypot(p.x - last.x, p.y - last.y) > 1.1 / cameraRef.current.zoom) pts.push({ x: p.x, y: p.y, p: ev.pointerType === 'pen' && e.pressure > 0 ? e.pressure : 0.56 }); }
       if ((cur.type === 'draw' || cur.type === 'pencil') && holdAnchorRef.current && Math.hypot(wp.x - holdAnchorRef.current.x, wp.y - holdAnchorRef.current.y) > 6 / cameraRef.current.zoom) scheduleHoldRecognition(wp);
       needsRenderRef.current = true;
     }
@@ -2650,6 +2699,21 @@ const readImageFileMeta = useCallback((file) => new Promise((resolve) => {
     if (transformStateRef.current) {
       const mode = transformStateRef.current.mode; transformStateRef.current = null;
       if (mode === 'move') setIsMovingSelection(false); else setIsHidingTransformUI(false);
+      if (mode === 'scale') {
+        const curTheme = stateRef.current.theme;
+        let scaledUpdated = false;
+        const refreshed = strokesRef.current.map((s) => {
+          if (!selectedIdsRef.current.has(s.id) || s.type !== 'model3d' || s.proceduralKind !== 'xy-plane') return s;
+          scaledUpdated = true;
+          const rw = Math.max(256, Math.min(768, Math.round(512 * ((s.w || 1) / Math.max(1, s.h || 1)))));
+          const next = { ...s, src: renderProceduralToSnapshot('xy-plane', getAdaptiveColor(s.colorId, curTheme), s.orbitState, rw, 512) };
+          ensureImageLoaded(next); return next;
+        });
+        if (scaledUpdated) {
+          strokesRef.current = refreshed;
+          if (pagesRef.current[activePageIdxRef.current]) pagesRef.current[activePageIdxRef.current].strokes = refreshed;
+        }
+      }
       if (mode !== 'pivot' && dragOriginalStrokesRef.current && strokesRef.current !== dragOriginalStrokesRef.current) {
         const pageId = pagesRef.current[activePageIdxRef.current]?.id;
         pushDocHistory({ kind: 'strokes', pageId, prevStrokes: dragOriginalStrokesRef.current, nextStrokes: strokesRef.current });
@@ -2671,14 +2735,22 @@ const readImageFileMeta = useCallback((file) => new Promise((resolve) => {
       const f = activeStrokeRef.current, sm = f.shapeMode; shapeOriginRef.current = null; activeStrokeRef.current = null;
       if (sm) {
         if (PROCEDURAL_3D_TOOLS.includes(sm)) {
-          const w = Math.max(120, f.w > 32 ? f.w : 180 / cameraRef.current.zoom);
-          const h = Math.max(120, f.h > 32 ? f.h : 180 / cameraRef.current.zoom);
+          const w = Math.max(120, f.w > 32 ? f.w : (sm === 'xy-plane' ? 260 : 180) / cameraRef.current.zoom);
+          const h = Math.max(120, f.h > 32 ? f.h : (sm === 'xy-plane' ? 200 : 180) / cameraRef.current.zoom);
           const x = f.w > 32 ? f.x : f.x - w * 0.5, y = f.h > 32 ? f.y : f.y - h * 0.5;
           const colId = f.colorId === 'ink' ? 'yellow' : f.colorId;
           const colorHex = getAdaptiveColor(colId, stateRef.current.theme);
-          const orbitState = { theta: 0.78, phi: 0.96, distance: 3.4, panX: 0, panY: 0, wireframe: false, spinning: false };
-          const snap = renderProceduralToSnapshot(sm, colorHex, orbitState, 512, 512);
-          const item = { id: makeId(), type: 'model3d', format: 'procedural', proceduralKind: sm, name: sm, colorId: colId, orbitState, src: snap, x, y, w, h, rotation: 0 };
+          const defOrbit =
+            sm === 'xy-plane'
+              ? { theta: 0, phi: 0.06, distance: 4.3, panX: 0, panY: 0, wireframe: false, spinning: false }
+              : sm === 'cube-simple'
+              ? { theta: -0.56, phi: 1.08, distance: 4.3, panX: 0, panY: 0, wireframe: false, spinning: false }
+              : sm === 'cube-xyz'
+              ? { theta: 0.68, phi: 1.02, distance: 4.5, panX: 0, panY: 0, wireframe: false, spinning: false }
+              : { theta: 0.65, phi: 1.15, distance: 4.2, panX: 0, panY: 0, wireframe: false, spinning: false };
+          const rw = sm === 'xy-plane' ? Math.max(256, Math.min(768, Math.round(512 * (w / Math.max(1, h))))) : 512;
+          const snap = renderProceduralToSnapshot(sm, colorHex, defOrbit, rw, 512);
+          const item = { id: makeId(), type: 'model3d', format: 'procedural', proceduralKind: sm, name: sm, colorId: colId, orbitState: defOrbit, src: snap, x, y, w, h, rotation: 0 };
           item.bounds = computeBounds(item); ensureImageLoaded(item);
           commitStrokes([...strokesRef.current, item]);
           selectedIdsRef.current = new Set([item.id]); pivotRef.current = null; syncSelectedModelUI();
@@ -2687,10 +2759,10 @@ const readImageFileMeta = useCallback((file) => new Promise((resolve) => {
           const b = computeBounds(f);
           if (Math.hypot(b.maxX - b.minX, b.maxY - b.minY) > 10) {
             f.bounds = b;
-            if (sm === 'coord-grid' || sm === 'xy-plane' || sm === 'resistor') delete f.shapeMode;
+            if (sm === 'resistor') delete f.shapeMode;
             commitStrokes([...strokesRef.current, f]);
           } else needsRenderRef.current = true;
-          if (['rect', 'circle', 'coord-grid', 'xy-plane'].includes(sm)) setTool(prevToolBeforeOneShotRef.current || 'draw');
+          if (['rect', 'circle'].includes(sm)) setTool(prevToolBeforeOneShotRef.current || 'draw');
         }
       } else { f.bounds = computeBounds(f); commitStrokes([...strokesRef.current, f]); }
     }
@@ -2737,7 +2809,6 @@ const readImageFileMeta = useCallback((file) => new Promise((resolve) => {
           else if (key === 'a') activateShapeTool('arrow', { oneShot: false, toastLabel: 'Arrow Line' });
           else if (key === 'r') activateShapeTool('rect', { oneShot: true, toastLabel: 'Rectangle (1x)' });
           else if (key === 'c') activateShapeTool('circle', { oneShot: true, toastLabel: 'Circle (1x)' });
-          else if (key === 'q') activateShapeTool('coord-grid', { oneShot: true, toastLabel: 'Coordinate Grid' });
         }
         return;
       }
@@ -2771,7 +2842,46 @@ const readImageFileMeta = useCallback((file) => new Promise((resolve) => {
         laserHoverTrailRef.current = []; setTool((p) => (p === 'draw' ? 'laser' : 'draw')); needsRenderRef.current = true; return;
       }
 
-      if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) { spacePanLastPosRef.current = { x: lastPointerPosRef.current.x, y: lastPointerPosRef.current.y }; setIsSpacePressed(true); } return; }
+      if (e.code === 'Space') {
+        e.preventDefault();
+        if (!e.repeat) {
+          const wpH = screenToWorld(lastPointerPosRef.current.x, lastPointerPosRef.current.y);
+          let hoveredModel = null;
+          for (let i = strokesRef.current.length - 1; i >= 0; i--) {
+            const it = strokesRef.current[i];
+            if (it.type === 'model3d' && isPointInFullModelBox(wpH.x, wpH.y, it)) { hoveredModel = it; break; }
+          }
+          if (hoveredModel && (isModelLivePlaying(hoveredModel) || hoveredModel.animState?.hasAnimations)) {
+            const curTheme = stateRef.current.theme;
+            if (isModelLivePlaying(hoveredModel)) {
+              const cap = captureBackgroundModelState(hoveredModel, getAdaptiveColor(hoveredModel.colorId, curTheme));
+              const nextOrbit = { ...(cap?.orbitState || hoveredModel.orbitState || {}), spinning: false };
+              const nextAnim = hoveredModel.animState ? { ...(cap?.animState || hoveredModel.animState), playing: false } : undefined;
+              disposeBackgroundModel(hoveredModel.id);
+              const next = strokesRef.current.map((s) => {
+                if (s.id !== hoveredModel.id) return s;
+                const u = { ...s, src: cap?.src || s.src, orbitState: nextOrbit, animState: nextAnim };
+                ensureImageLoaded(u); return u;
+              });
+              strokesRef.current = next;
+              if (pagesRef.current[activePageIdxRef.current]) pagesRef.current[activePageIdxRef.current].strokes = next;
+              markDirty(true); syncSelectedModelUI(); needsRenderRef.current = true; showToast('3D Paused');
+            } else if (hoveredModel.animState?.hasAnimations) {
+              const nextOrbit = { ...(hoveredModel.orbitState || {}), spinning: false };
+              const nextAnim = { ...hoveredModel.animState, playing: true };
+              syncBackgroundModelState(hoveredModel.id, nextOrbit, nextAnim);
+              const next = strokesRef.current.map((s) => (s.id === hoveredModel.id ? { ...s, orbitState: nextOrbit, animState: nextAnim } : s));
+              strokesRef.current = next;
+              if (pagesRef.current[activePageIdxRef.current]) pagesRef.current[activePageIdxRef.current].strokes = next;
+              markDirty(true); syncSelectedModelUI(); needsRenderRef.current = true; showToast('Animation Resumed');
+            }
+            return;
+          }
+          spacePanLastPosRef.current = { x: lastPointerPosRef.current.x, y: lastPointerPosRef.current.y };
+          setIsSpacePressed(true);
+        }
+        return;
+      }
 
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -2814,7 +2924,7 @@ const readImageFileMeta = useCallback((file) => new Promise((resolve) => {
       if (e.shiftKey && !mod && !e.altKey && key === 'r') { e.preventDefault(); activateShapeTool('resistor', { oneShot: false, toastLabel: 'Resistor Tool' }); return; }
 
       if (polygonDraftRef.current) {
-        if (e.key === 'Enter') { e.preventDefault(); commitPolygonDraft(); return; }
+        if (e.key === 'Enter') { e.preventDefault(); commitPolygonDraft(false); return; }
         if (e.key === 'Delete' || e.key === 'Backspace') {
           e.preventDefault();
           if (polygonDraftRef.current.points.length > 1) polygonDraftRef.current.points.pop();
@@ -2846,7 +2956,6 @@ const readImageFileMeta = useCallback((file) => new Promise((resolve) => {
         else if (key === 'a') activateShapeTool('arrow', { oneShot: false, toastLabel: 'Arrow Line' });
         else if (key === 'r') activateShapeTool('rect', { oneShot: true, toastLabel: 'Rectangle (1x)' });
         else if (key === 'c') activateShapeTool('circle', { oneShot: true, toastLabel: 'Circle (1x)' });
-        else if (key === 'q') activateShapeTool('coord-grid', { oneShot: true, toastLabel: 'Coordinate Grid' });
         else if (key === 'h') setTool('hand');
         else if (key === 'p') setTool('pencil');
         else if (key === 'i') { setTool('insert-space'); showToast('Insert Space'); }
@@ -2898,7 +3007,7 @@ const readImageFileMeta = useCallback((file) => new Promise((resolve) => {
     const onBlur = () => { spacePanLastPosRef.current = null; setIsSpacePressed(false); clearPieTimers(); setPieMenu(null); restoreFromCtrlEraser(); };
     window.addEventListener('keydown', onKeyDown); window.addEventListener('keyup', onKeyUp); window.addEventListener('blur', onBlur);
     return () => { window.removeEventListener('keydown', onKeyDown); window.removeEventListener('keyup', onKeyUp); window.removeEventListener('blur', onBlur); };
-  }, [activateShapeTool, bumpModelOverlay, clearHamburgerTimers, clearHoldTimer, clearPieTimers, closePieMenuClockwise, commitPolygonDraft, commitStrokes, ensureImageLoaded, handleAddBlankPage, handleCreateNewBoard, handleCycleDash, handleCycleDockPosition, handleCycleFill, handleCycleTheme, handleDeletePagesByIds, handleDeleteSelected, handleGroupSelected, handleLayerOrder, handleNextPage, handleOpenBoardClick, handlePrevPage, handleRedo, handleRequestNewBoard, handleSaveBoard, handleSelectColor, handleUndo, handleUngroupSelected, handleZoomFit, handleZoomFitSelected, handleZoomIn, handleZoomOut, handleZoomReset, markDirty, openPieMenuAt, pushDocHistory, selectToolCleanly, showToast, syncActivePageFromRefs, syncFlags, syncPagesUI, syncSelectedModelUI]);
+  }, [activateShapeTool, bumpModelOverlay, clearHamburgerTimers, clearHoldTimer, clearPieTimers, closePieMenuClockwise, commitPolygonDraft, commitStrokes, ensureImageLoaded, handleAddBlankPage, handleCreateNewBoard, handleCycleDash, handleCycleDockPosition, handleCycleFill, handleCycleTheme, handleDeletePagesByIds, handleDeleteSelected, handleGroupSelected, handleLayerOrder, handleNextPage, handleOpenBoardClick, handlePrevPage, handleRedo, handleRequestNewBoard, handleSaveBoard, handleSelectColor, handleUndo, handleUngroupSelected, handleZoomFit, handleZoomFitSelected, handleZoomIn, handleZoomOut, handleZoomReset, markDirty, openPieMenuAt, pushDocHistory, screenToWorld, selectToolCleanly, showToast, syncActivePageFromRefs, syncFlags, syncPagesUI, syncSelectedModelUI]);
 
   const getCursorClass = () => isHidingTransformUI ? 'cursor-none' : isSpacePressed ? 'cursor-grabbing' : tool === 'hand' ? 'cursor-grab active:cursor-grabbing' : tool === 'select' ? 'cursor-default' : tool === 'insert-space' ? 'cursor-ns-resize' : tool === 'eraser' ? 'cursor-cell' : tool === 'text' ? 'cursor-text' : 'cursor-crosshair';
 
@@ -2915,7 +3024,7 @@ const readImageFileMeta = useCallback((file) => new Promise((resolve) => {
   const laserCursorUrl = `url("data:image/svg+xml;utf8,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='28' height='28' viewBox='0 0 28 28'><circle cx='14' cy='14' r='9' fill='none' stroke='${activeLaserHex}' stroke-width='1.8' stroke-dasharray='3 2'/><circle cx='14' cy='14' r='3.5' fill='${activeLaserHex}'/><circle cx='14' cy='14' r='1.3' fill='#ffffff'/></svg>`)}") 14 14, crosshair`;
 
   const getHamburgerPanelStyle = () => {
-    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280, vh = typeof window !== 'undefined' ? window.innerHeight : 800, panelW = 236, panelH = 448;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280, vh = typeof window !== 'undefined' ? window.innerHeight : 800, panelW = 236, panelH = 476;
     const a = hamburgerAnchor || { left: vw - 48, right: vw - 16, top: 12, bottom: 40 };
     const base = { width: `${panelW}px`, transition: 'opacity 210ms cubic-bezier(0.22,1,0.36,1), transform 220ms cubic-bezier(0.22,1,0.36,1)', opacity: hamburgerOpen ? 1 : 0, pointerEvents: hamburgerOpen ? 'auto' : 'none' };
     if (dockPosition === 'bottom') return { ...base, left: `${Math.max(12, Math.min(vw - panelW - 12, a.right - panelW))}px`, bottom: `${Math.max(12, vh - a.top + 8)}px`, transformOrigin: 'bottom right', transform: hamburgerOpen ? 'translateY(0) scaleY(1)' : 'translateY(12px) scaleY(0.86)' };
@@ -3014,6 +3123,15 @@ const readImageFileMeta = useCallback((file) => new Promise((resolve) => {
         style={!isHidingTransformUI && !isSpacePressed && tool === 'laser' ? { cursor: laserCursorUrl } : undefined}
       />
 
+      {showClock && clockText && (
+        <div
+          className={`fixed top-3 z-20 pointer-events-none select-none font-bold text-xs sm:text-sm tracking-wide tabular-nums ${dockPosition === 'right' ? 'right-16' : 'right-4'} ${isDark ? 'text-white/85' : 'text-slate-900/85'}`}
+          style={{ filter: uiDropShadow }}
+        >
+          {clockText}
+        </div>
+      )}
+
       {editingText && (
         <textarea
           ref={textAreaRef} autoFocus value={editingText.text}
@@ -3032,11 +3150,12 @@ const readImageFileMeta = useCallback((file) => new Promise((resolve) => {
         const sb = getCombinedBounds(selItems);
         if (!sb) return null;
         const allLocked = selItems.every((s) => s.locked);
-        const cam = cameraRef.current, vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+        const cam = cameraRef.current, vw = typeof window !== 'undefined' ? window.innerWidth : 1280, vh = typeof window !== 'undefined' ? window.innerHeight : 800;
         const cx = ((sb.minX + sb.maxX) * 0.5) * cam.zoom + cam.x;
-        const topY = sb.minY * cam.zoom + cam.y - 46;
-        const pillLeft = Math.max(12, Math.min(vw - 260, cx - 120));
-        const pillTop = Math.max(54, topY);
+        const aboveRotY = sb.minY * cam.zoom + cam.y - 86;
+        const belowBoxY = sb.maxY * cam.zoom + cam.y + 18;
+        const pillLeft = Math.max(12, Math.min(vw - 290, cx - 130));
+        const pillTop = aboveRotY >= 56 ? aboveRotY : Math.min(vh - 46, belowBoxY);
         const pillBtn = `px-2 py-1 rounded-lg text-[10px] font-semibold cursor-pointer transition-colors ${isDark ? 'hover:bg-white/15 text-white/90' : 'hover:bg-slate-900/10 text-slate-800'}`;
         return (
           <div
@@ -3056,6 +3175,8 @@ const readImageFileMeta = useCallback((file) => new Promise((resolve) => {
                 <button type="button" onClick={() => handleLayerOrder('back')} className={pillBtn} title="Send to Back (Ctrl+[)">⤓</button>
               </>
             )}
+            <span className="w-px h-3.5 bg-current opacity-20 mx-0.5" />
+            <button type="button" onClick={handleDeleteSelected} className={`${pillBtn} text-rose-400 hover:text-rose-300`} title="Delete Selected (Del / Backspace)">🗑</button>
           </div>
         );
       })()}
@@ -3126,6 +3247,7 @@ const readImageFileMeta = useCallback((file) => new Promise((resolve) => {
           <MacDockItem id="tool-eraser" onClick={() => selectToolCleanly('eraser')} active={tool === 'eraser'} label="Swipe Eraser" shortcut="E" isDark={isDark} iconColor={isDark ? '#F472B6' : '#DB2777'}>{Icons.eraser}</MacDockItem>
           <MacDockItem id="tool-laser" onClick={() => selectToolCleanly('laser')} active={tool === 'laser'} label="Laser Pointer" shortcut="L" isDark={isDark} iconColor={activeLaserHex}>{Icons.laser}</MacDockItem>
           <MacDockItem id="tool-text" onClick={() => selectToolCleanly('text')} active={tool === 'text'} label="Text" shortcut="T" isDark={isDark} iconColor={isDark ? '#34D399' : '#059669'}>{Icons.text}</MacDockItem>
+          <MacDockItem id="tool-polygon" onClick={() => activateShapeTool('polygon', { oneShot: false, toastLabel: 'Polygon Tool (Click vertices)' })} active={tool === 'polygon'} label="Polygon" shortcut="Shift+P" isDark={isDark} iconColor={activeShapeHex}>{Icons.polygon}</MacDockItem>
           <span className={dockDividerClass} style={{ backgroundColor: isDark ? '#FFFFFF' : '#0F172A' }} />
 
           {(() => {
@@ -3303,7 +3425,10 @@ const readImageFileMeta = useCallback((file) => new Promise((resolve) => {
             <MenuBtn icon={Icons.exportPdf} color={isDark ? '#FB7185' : '#E11D48'} label="Export PDF (All Pages)" shortcut="Ctrl+E" onClick={() => { setHamburgerOpen(false); handleExportPdf(); }} />
           </div>
           <div className={`my-1.5 h-px ${isDark ? 'bg-white/10' : 'bg-slate-900/10'}`} />
-          <MenuBtn icon={<span className={`w-2.5 h-2.5 rounded-full block mx-auto mt-0.5 ${showDirtyDot ? 'bg-red-500' : 'bg-neutral-500'}`} />} color={isDark ? '#F87171' : '#DC2626'} label={`Unsaved Dot: ${showDirtyDot ? 'On' : 'Off'}`} onClick={() => setShowDirtyDot((p) => !p)} />
+          <div className="space-y-0.5">
+            <MenuBtn icon={<span className={`w-2.5 h-2.5 rounded-full block mx-auto mt-0.5 ${showDirtyDot ? 'bg-red-500' : 'bg-neutral-500'}`} />} color={isDark ? '#F87171' : '#DC2626'} label={`Unsaved Dot: ${showDirtyDot ? 'On' : 'Off'}`} onClick={() => setShowDirtyDot((p) => !p)} />
+            <MenuBtn icon={<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" className="w-full h-full"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg>} color={isDark ? '#38BDF8' : '#0284C7'} label={`Clock (IST): ${showClock ? 'On' : 'Off'}`} onClick={() => setShowClock((p) => !p)} />
+          </div>
         </div>
       )}
 
